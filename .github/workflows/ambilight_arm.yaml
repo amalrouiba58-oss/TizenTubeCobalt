@@ -66,7 +66,7 @@ jobs:
 
       - name: Restore signing key
         id: key
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .android/debug.keystore
           key: ambilight-signing-key-v1
@@ -79,6 +79,14 @@ jobs:
             -storepass android -keypass android -alias androiddebugkey \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
+
+      # Saved right away, so a build that fails later keeps the same key.
+      - name: Save signing key
+        if: steps.key.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .android/debug.keystore
+          key: ambilight-signing-key-v1
 
       - name: Restore compiler cache
         uses: actions/cache/restore@v4
@@ -108,7 +116,7 @@ jobs:
       - name: Build APK
         working-directory: cobalt/src
         run: |
-          timeout --signal=INT 260m autoninja -C out/android-arm_gold cobalt_apk && status=0 || status=$?
+          timeout --signal=INT 320m autoninja -C out/android-arm_gold cobalt_apk && status=0 || status=$?
           ccache --show-stats
           df -h /
           if [ "${status}" -eq 124 ]; then
