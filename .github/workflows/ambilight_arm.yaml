@@ -1,0 +1,131 @@
+name: Ambilight APK (32-bit)
+
+# Builds the 32-bit Android TV APK on a free GitHub-hosted runner.
+# A first build may not fit in the 6 hour job limit. Compiled objects are kept
+# in ccache, so running the workflow again continues where it stopped.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ambilight-apk
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 355
+    env:
+      DEPOT_TOOLS_UPDATE: '0'
+      DEPOT_TOOLS_METRICS: '0'
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 8G
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_CPP2: 'true'
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift \
+            /usr/local/.ghcup /usr/local/share/powershell
+          sudo docker image prune --all --force
+          df -h /
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache gperf gcc-multilib pkg-config \
+            libglib2.0-dev xz-utils zstd
+
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          path: cobalt/src
+          fetch-depth: 1
+
+      - name: Set up depot_tools
+        run: |
+          git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git cobalt/depot_tools
+          git -C cobalt/depot_tools checkout 4a978d8f1f3567d5bd729aec018bfc345a14e1cd
+          source cobalt/depot_tools/bootstrap_python3 && bootstrap_python3
+          echo "${GITHUB_WORKSPACE}/cobalt/depot_tools" >> "${GITHUB_PATH}"
+
+      - name: Fetch dependencies
+        working-directory: cobalt
+        run: |
+          gclient config --name=src "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          echo "target_os=['android']" >> .gclient
+          gclient sync --shallow --no-history --nohooks --force \
+            --delete_unversioned_trees --revision "${GITHUB_SHA}"
+          gclient runhooks
+          df -h /
+
+      - name: Restore signing key
+        id: key
+        uses: actions/cache@v4
+        with:
+          path: .android/debug.keystore
+          key: ambilight-signing-key-v1
+
+      - name: Create signing key
+        if: steps.key.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .android
+          keytool -genkeypair -keystore .android/debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-arm-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-arm-
+
+      - name: Configure
+        working-directory: cobalt/src
+        run: |
+          cobalt/build/gn.py -p android-arm -c gold --no-rbe --no-check
+          args=out/android-arm_gold/args.gn
+          sed -i '/^symbol_level/d' "${args}"
+          cat >> "${args}" <<'EOF'
+          symbol_level = 0
+          use_remoteexec = false
+          use_siso = false
+          cc_wrapper = "ccache"
+          clang_use_chrome_plugins = false
+          use_thin_lto = false
+          chrome_pgo_phase = 0
+          EOF
+          cat "${args}"
+          gn gen out/android-arm_gold
+
+      - name: Build APK
+        working-directory: cobalt/src
+        run: |
+          timeout --signal=INT 260m autoninja -C out/android-arm_gold cobalt_apk && status=0 || status=$?
+          ccache --show-stats
+          df -h /
+          if [ "${status}" -eq 124 ]; then
+            echo "::error::Ran out of time. Run the workflow again to continue from the compiler cache."
+          fi
+          exit "${status}"
+
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-arm-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tizentube-ambilight-arm
+          path: cobalt/src/out/android-arm_gold/apks/*.apk
+          if-no-files-found: error
