@@ -116,7 +116,8 @@ jobs:
       - name: Build APK
         working-directory: cobalt/src
         run: |
-          timeout --signal=INT 320m autoninja -C out/android-arm_gold cobalt_apk && status=0 || status=$?
+          # -k 0 keeps going after an error, so one run reports every problem.
+          timeout --signal=INT 320m autoninja -C out/android-arm_gold -k 0 cobalt_apk && status=0 || status=$?
           ccache --show-stats
           df -h /
           if [ "${status}" -eq 124 ]; then
